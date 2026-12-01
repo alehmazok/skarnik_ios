@@ -26,7 +26,6 @@ final class SKOfflineDictionaryDownloadManager: ObservableObject {
 
     static let downloadableDictionaries: [ESKVocabularyType] = [.rus_bel, .bel_rus, .bel_definition]
 
-    private static let pageSize = SKOfflineDictionaryCloudSource.defaultPageSize
     private static let maxPageAttempts = 5
 
     @Published private(set) var states: [ESKVocabularyType: SKOfflineDictionaryState] = [:]
@@ -123,16 +122,17 @@ final class SKOfflineDictionaryDownloadManager: ObservableObject {
             var cursor = startCursor
             while true {
                 guard !Task.isCancelled else { return }
-                let rows = try await fetchPageWithRetry(dictionary: dictionary, cursor: cursor)
-                if rows.isEmpty { break }
+                guard let page = try await fetchPageWithRetry(dictionary: dictionary, cursor: cursor) else { break }
 
-                let words = rows.map {
-                    SKDownloadedWord(externalId: $0.external_id, stress: $0.stress, translation: $0.translation, redirectTo: $0.redirect_to)
+                let words = page.rows.map {
+                    SKDownloadedWord(externalId: $0.id, stress: $0.stress, translation: $0.translation, redirectTo: $0.redirect_to)
                 }
-                try await store.upsert(words, langId: langId)
+                if !words.isEmpty {
+                    try await store.upsert(words, langId: langId)
+                }
 
-                done += rows.count
-                cursor = rows.last!.id
+                done += words.count
+                cursor = page.cursor
                 storage.setCursor(cursor, for: dictionary)
                 states[dictionary] = .downloading(done: done, total: total)
             }
@@ -149,11 +149,11 @@ final class SKOfflineDictionaryDownloadManager: ObservableObject {
     /// Retries a transient page-fetch failure up to 5 attempts with linear backoff
     /// (500ms * attemptNumber between attempts). A `DecodingError` is treated as a programming-error
     /// class of failure and fails immediately, without retrying.
-    private func fetchPageWithRetry(dictionary: ESKVocabularyType, cursor: Int64) async throws -> [SKCloudWordRow] {
+    private func fetchPageWithRetry(dictionary: ESKVocabularyType, cursor: Int64) async throws -> SKCloudPage? {
         var lastError: Error?
         for attempt in 1...Self.maxPageAttempts {
             do {
-                return try await cloudSource.fetchPage(for: dictionary, cursor: cursor, pageSize: Self.pageSize)
+                return try await cloudSource.fetchPage(for: dictionary, cursor: cursor)
             } catch let decodingError as DecodingError {
                 throw decodingError
             } catch {
