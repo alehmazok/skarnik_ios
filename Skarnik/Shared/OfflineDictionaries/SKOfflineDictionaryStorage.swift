@@ -10,7 +10,12 @@ import Foundation
 final class SKOfflineDictionaryStorage {
     static let shared = SKOfflineDictionaryStorage()
 
-    private static let cursorsKey = "offlineDictionaryCursorsKey"
+    /// Word ids (`main_word.external_id`): where a download from skarnik.app's shards resumes.
+    private static let cursorsKey = "offlineDictionaryWordCursorsKey"
+    /// Supabase row ids, written by versions that downloaded from Supabase (3.9.0 and earlier). They say
+    /// nothing about word ids, so such an unfinished download starts over (cursor 0) and still shows as
+    /// unfinished.
+    private static let legacyCursorsKey = "offlineDictionaryCursorsKey"
     private static let downloadAttemptsKey = "offlineDictionaryDownloadAttemptsKey"
 
     private static let rateLimitWindow: TimeInterval = 5 * 60
@@ -29,32 +34,41 @@ final class SKOfflineDictionaryStorage {
     // MARK: - Cursor
 
     func cursor(for dictionary: ESKVocabularyType) -> Int64? {
-        loadCursors()[dictionary.rawValue]
+        if let cursor = loadCursors(Self.cursorsKey)[dictionary.rawValue] { return cursor }
+        return loadCursors(Self.legacyCursorsKey)[dictionary.rawValue] != nil ? 0 : nil
     }
 
     func setCursor(_ cursor: Int64, for dictionary: ESKVocabularyType) {
-        var cursors = loadCursors()
+        var cursors = loadCursors(Self.cursorsKey)
         cursors[dictionary.rawValue] = cursor
-        saveCursors(cursors)
+        saveCursors(cursors, Self.cursorsKey)
+        removeLegacyCursor(for: dictionary)
     }
 
     func clearCursor(for dictionary: ESKVocabularyType) {
-        var cursors = loadCursors()
+        var cursors = loadCursors(Self.cursorsKey)
         cursors.removeValue(forKey: dictionary.rawValue)
-        saveCursors(cursors)
+        saveCursors(cursors, Self.cursorsKey)
+        removeLegacyCursor(for: dictionary)
     }
 
-    private func loadCursors() -> [Int: Int64] {
-        guard let data = defaults.object(forKey: Self.cursorsKey) as? Data,
+    private func removeLegacyCursor(for dictionary: ESKVocabularyType) {
+        var legacy = loadCursors(Self.legacyCursorsKey)
+        guard legacy.removeValue(forKey: dictionary.rawValue) != nil else { return }
+        saveCursors(legacy, Self.legacyCursorsKey)
+    }
+
+    private func loadCursors(_ key: String) -> [Int: Int64] {
+        guard let data = defaults.object(forKey: key) as? Data,
               let cursors = try? JSONDecoder().decode([Int: Int64].self, from: data) else {
             return [:]
         }
         return cursors
     }
 
-    private func saveCursors(_ cursors: [Int: Int64]) {
+    private func saveCursors(_ cursors: [Int: Int64], _ key: String) {
         guard let data = try? JSONEncoder().encode(cursors) else { return }
-        defaults.set(data, forKey: Self.cursorsKey)
+        defaults.set(data, forKey: key)
     }
 
     // MARK: - Rate limiting

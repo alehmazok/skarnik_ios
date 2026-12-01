@@ -5,17 +5,45 @@
 
 import Foundation
 
-struct SKCloudWordRow: Decodable {
+/// One word of an app shard (skarnik.app `encodeAppShard`): `id` is the word id (`main_word.external_id`),
+/// `translation` is the raw HTML, as in `main_word`.
+struct SKCloudWordRow: Decodable, Equatable {
     let id: Int64
-    let external_id: Int64
     let stress: String?
     let translation: String
     let redirect_to: String?
+
+    init(id: Int64, stress: String?, translation: String, redirect_to: String?) {
+        self.id = id
+        self.stress = stress
+        self.translation = translation
+        self.redirect_to = redirect_to
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int64.self, forKey: .id)
+        stress = try container.decodeIfPresent(String.self, forKey: .stress)
+        translation = try container.decodeIfPresent(String.self, forKey: .translation) ?? ""
+        redirect_to = try container.decodeIfPresent(String.self, forKey: .redirect_to)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, stress, translation, redirect_to
+    }
+}
+
+/// One page of a download: the words after the cursor asked for (may be empty) and the word id the next
+/// page starts after.
+struct SKCloudPage: Equatable {
+    let rows: [SKCloudWordRow]
+    let cursor: Int64
 }
 
 enum SKOfflineDictionaryCloudError: SKNetworkFailureError {
     case invalidURL
-    /// A non-2xx status or a response without the expected headers: a server problem, not reported.
+    /// A non-2xx status, a missing dictionary, or a shard that doesn't parse or has fewer words than the
+    /// manifest lists (a cut-off download): a server or network problem, retried and not reported.
     case invalidResponse
 
     var isNetworkFailure: Bool { self == .invalidResponse }
@@ -25,52 +53,97 @@ enum SKOfflineDictionaryCloudError: SKNetworkFailureError {
 /// hitting the network.
 protocol SKOfflineDictionaryCloudFetching {
     func count(for dictionary: ESKVocabularyType) async throws -> Int
-    func fetchPage(for dictionary: ESKVocabularyType, cursor: Int64, pageSize: Int) async throws -> [SKCloudWordRow]
+    /// The next page after the word id `cursor` (0 to start), or nil when there are no more.
+    func fetchPage(for dictionary: ESKVocabularyType, cursor: Int64) async throws -> SKCloudPage?
 }
 
-/// Cloud-side reads used by the download flow: exact row count (progress denominator) and
-/// cursor-paginated page fetch, both against the same Supabase `main_word` table
-/// `SKSupabaseTranslationSource` uses for single-word lookups.
+/// skarnik.app's app shards (`/offline-data/apps/`): each dictionary cut into gzipped NDJSON shards of
+/// 10,000 word ids, built on the server from `main_word`, so a download costs no Supabase egress
+/// (skarnik.app#40). A page is one shard; URLSession unzips it.
 struct SKOfflineDictionaryCloudSource: SKOfflineDictionaryCloudFetching {
-    static let defaultPageSize = 5000
+    static let baseURL = URL(string: "https://skarnik.app")!
+    static let manifestPath = "/offline-data/apps/manifest.json"
+    static let shardSpan: Int64 = 10_000
 
-    func count(for dictionary: ESKVocabularyType) async throws -> Int {
-        guard let path = dictionary.skarnikId,
-              let url = URL(string: "\(SKSupabaseConfig.projectURL)/rest/v1/main_word?select=id&direction=eq.\(path)&limit=1") else {
-            throw SKOfflineDictionaryCloudError.invalidURL
+    struct Manifest: Decodable {
+        let dicts: [Entry]
+
+        struct Entry: Decodable {
+            let dict: String
+            let words: Int
+            let shards: [Shard]
         }
 
-        var request = URLRequest(url: url)
-        SKSupabaseConfig.headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-        request.setValue("count=exact", forHTTPHeaderField: "Prefer")
+        struct Shard: Decodable, Equatable {
+            let n: Int64
+            let words: Int
+            let path: String
 
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, 200..<300 ~= httpResponse.statusCode else {
-            throw SKOfflineDictionaryCloudError.invalidResponse
+            /// The last word id this shard's range can hold.
+            var lastId: Int64 { (n + 1) * SKOfflineDictionaryCloudSource.shardSpan - 1 }
         }
-        // PostgREST returns the exact count in `Content-Range: 0-0/316000` when `Prefer: count=exact`
-        // is set, not as response body — the body for this query is just the (irrelevant) single row.
-        guard let contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range"),
-              let totalString = contentRange.split(separator: "/").last,
-              let total = Int(totalString) else {
-            throw SKOfflineDictionaryCloudError.invalidResponse
-        }
-        return total
     }
 
-    func fetchPage(for dictionary: ESKVocabularyType, cursor: Int64, pageSize: Int = SKOfflineDictionaryCloudSource.defaultPageSize) async throws -> [SKCloudWordRow] {
-        guard let path = dictionary.skarnikId,
-              let url = URL(string: "\(SKSupabaseConfig.projectURL)/rest/v1/main_word?select=id,external_id,stress,translation,redirect_to&direction=eq.\(path)&id=gt.\(cursor)&order=id.asc&limit=\(pageSize)") else {
+    /// Shards are up to ~1.5 MB gzipped: no URL cache (they would only push translations out of it) and a
+    /// longer timeout than single translations.
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 120
+        return URLSession(configuration: configuration)
+    }()
+
+    func count(for dictionary: ESKVocabularyType) async throws -> Int {
+        try await manifest(of: dictionary).words
+    }
+
+    func fetchPage(for dictionary: ESKVocabularyType, cursor: Int64) async throws -> SKCloudPage? {
+        guard let shard = Self.nextShard(in: try await manifest(of: dictionary), after: cursor) else { return nil }
+        guard let url = URL(string: shard.path, relativeTo: Self.baseURL) else {
             throw SKOfflineDictionaryCloudError.invalidURL
         }
+        return try Self.page(from: try await get(url), shard: shard, after: cursor)
+    }
 
-        var request = URLRequest(url: url)
-        SKSupabaseConfig.headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+    /// The first listed shard whose id range ends after `cursor`.
+    static func nextShard(in dictionary: Manifest.Entry, after cursor: Int64) -> Manifest.Shard? {
+        dictionary.shards.sorted { $0.n < $1.n }.first { $0.lastId > cursor }
+    }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+    /// Parses a shard body. The cursor moves to the end of the shard's range, so the next call takes the next
+    /// shard; words up to `cursor` are left out (a resumed download).
+    static func page(from data: Data, shard: Manifest.Shard, after cursor: Int64) throws -> SKCloudPage {
+        let decoder = JSONDecoder()
+        var rows: [SKCloudWordRow] = []
+        do {
+            for line in data.split(separator: UInt8(ascii: "\n")) where !line.isEmpty {
+                rows.append(try decoder.decode(SKCloudWordRow.self, from: Data(line)))
+            }
+        } catch {
+            throw SKOfflineDictionaryCloudError.invalidResponse
+        }
+        guard rows.count == shard.words else { throw SKOfflineDictionaryCloudError.invalidResponse }
+        return SKCloudPage(rows: rows.filter { $0.id > cursor }.sorted { $0.id < $1.id }, cursor: shard.lastId)
+    }
+
+    private func manifest(of dictionary: ESKVocabularyType) async throws -> Manifest.Entry {
+        guard let path = dictionary.skarnikId, let url = URL(string: Self.manifestPath, relativeTo: Self.baseURL) else {
+            throw SKOfflineDictionaryCloudError.invalidURL
+        }
+        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: try await get(url)),
+              let entry = manifest.dicts.first(where: { $0.dict == path }) else {
+            throw SKOfflineDictionaryCloudError.invalidResponse
+        }
+        return entry
+    }
+
+    private func get(_ url: URL) async throws -> Data {
+        let (data, response) = try await Self.session.data(from: url)
         guard let httpResponse = response as? HTTPURLResponse, 200..<300 ~= httpResponse.statusCode else {
             throw SKOfflineDictionaryCloudError.invalidResponse
         }
-        return try JSONDecoder().decode([SKCloudWordRow].self, from: data)
+        return data
     }
 }
