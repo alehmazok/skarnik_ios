@@ -19,8 +19,9 @@ enum SKDictionaryLinkPlacement: String, CaseIterable {
     /// No link: the experiment's control group. Not named `none`, which reads as `Optional.none`.
     case hidden = "none"
 
-    /// What the app shows before the first fetch, without an experiment, or for an unknown value.
-    static let defaultPlacement: SKDictionaryLinkPlacement = .header
+    /// What the app shows before the first fetch, without an experiment, or for an unknown value: the
+    /// footer, which won the A/B test (link taps 14% vs 8.6% for the header; Aleh, 2026-12-04).
+    static let defaultPlacement: SKDictionaryLinkPlacement = .footer
 
     /// The placement from a Remote Config value; empty or unknown means the default.
     init(configValue: String) {
