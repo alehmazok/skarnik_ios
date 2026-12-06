@@ -136,7 +136,8 @@ BrowserStack setup is in [docs/browserstack.md](docs/browserstack.md).
 Translations are looked up in this order, the same in every Skarnik app: the downloaded offline dictionary,
 then Supabase, then the Skarnik admin API.
 
-- **Supabase** (`main_word` table): online translation source and the source of the offline dictionary downloads
+- **Supabase** (`main_word` table): online translation source
+- **skarnik.app** (`/offline-data/apps/`): offline dictionary downloads, gzipped shards built from `main_word` on the server (no Supabase egress per download)
 - **Skarnik admin** (`skarnik.play.of.by`): Django backend; last translation fallback and the fallback for word stress
 - **[starnik.by](https://starnik.by)**: primary source for word stress (націск) and spelling info
 - **[GrammarDB](https://github.com/Belarus/GrammarDB)**: word stress data behind the admin API fallback, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
