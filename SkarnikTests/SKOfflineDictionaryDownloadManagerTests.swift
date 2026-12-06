@@ -243,6 +243,51 @@ final class SKOfflineDictionaryDownloadManagerTests: XCTestCase {
         XCTAssertEqual(cloud.fetchCallCount, 1, "A DecodingError is a programming-error class of failure — no retry")
     }
 
+    func testCountRetry_succeedsAfterTransientFailure() async {
+        let cloud = MockCloudSource()
+        cloud.totalCount = 1
+        cloud.countErrors = [URLError(.timedOut)]
+        cloud.pages = [[SKCloudWordRow(id: 1, stress: nil, translation: "a", redirect_to: nil)]]
+        let manager = makeManager(cloud: cloud)
+
+        manager.startDownload(dictionary)
+        await waitForTerminalState(manager)
+
+        guard case .downloaded = manager.states[dictionary] else {
+            XCTFail("A failed word count must be retried like a page"); return
+        }
+        XCTAssertEqual(cloud.countCallCount, 2)
+    }
+
+    // MARK: - Cancellation
+
+    func testDelete_cancelledDownloadStaysNotDownloaded() async throws {
+        let cloud = MockCloudSource()
+        cloud.totalCount = 2
+        cloud.pages = [[SKCloudWordRow(id: 1, stress: nil, translation: "a", redirect_to: nil)]]
+        cloud.blockSecondFetch = true
+        let manager = makeManager(cloud: cloud)
+
+        manager.startDownload(dictionary)
+        try await waitUntil { cloud.isBlocked }
+        await manager.delete(dictionary)
+        cloud.release()
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        guard case .notDownloaded = manager.states[dictionary] else {
+            XCTFail("A download cancelled by delete must not end as .failed: \(String(describing: manager.states[dictionary]))"); return
+        }
+        XCTAssertLessThanOrEqual(cloud.fetchCallCount, 2, "A cancelled request must not be retried")
+    }
+
+    private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            guard Date() < deadline else { XCTFail("Timed out"); return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     // MARK: - Rate limiting
 
     func testStartDownload_rateLimited_emitsEffectAndSkipsNetwork() async {
@@ -283,14 +328,32 @@ private final class MockCloudSource: SKOfflineDictionaryCloudFetching {
     private(set) var fetchCallCount = 0
     private(set) var requestedCursors: [Int64] = []
 
+    var countErrors: [Error] = []
+    private(set) var countCallCount = 0
+    /// Holds the second page request until `release()`, then fails it as a cancelled request would.
+    var blockSecondFetch = false
+    private(set) var isBlocked = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
     func count(for dictionary: ESKVocabularyType) async throws -> Int {
-        totalCount
+        countCallCount += 1
+        if !countErrors.isEmpty { throw countErrors.removeFirst() }
+        return totalCount
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
     }
 
     /// Serves `pages` in order; an empty page or no page left ends the download.
     func fetchPage(for dictionary: ESKVocabularyType, cursor: Int64) async throws -> SKCloudPage? {
         fetchCallCount += 1
         requestedCursors.append(cursor)
+        if blockSecondFetch && fetchCallCount == 2 {
+            await withCheckedContinuation { continuation = $0; isBlocked = true }
+            throw URLError(.cancelled)
+        }
         if let error = errorForAttempt[fetchCallCount] {
             throw error
         }

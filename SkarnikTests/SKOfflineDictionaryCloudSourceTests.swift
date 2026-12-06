@@ -59,4 +59,15 @@ final class SKOfflineDictionaryCloudSourceTests: XCTestCase {
             }
         }
     }
+
+    func testError_503WithRetryAfterIsServerBusy() {
+        func response(_ status: Int, _ headers: [String: String] = [:]) -> HTTPURLResponse {
+            HTTPURLResponse(url: Source.baseURL, statusCode: status, httpVersion: nil, headerFields: headers)!
+        }
+        XCTAssertEqual(Source.error(for: response(503, ["Retry-After": "20"])), .serverBusy(retryAfter: 20))
+        XCTAssertEqual(Source.error(for: response(503)), .invalidResponse)
+        XCTAssertEqual(Source.error(for: response(503, ["Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"])), .invalidResponse)
+        XCTAssertEqual(Source.error(for: response(404, ["Retry-After": "20"])), .invalidResponse)
+        XCTAssertTrue(SKOfflineDictionaryCloudError.serverBusy(retryAfter: 20).isNetworkFailure)
+    }
 }

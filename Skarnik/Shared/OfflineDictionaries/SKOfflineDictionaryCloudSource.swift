@@ -40,13 +40,15 @@ struct SKCloudPage: Equatable {
     let cursor: Int64
 }
 
-enum SKOfflineDictionaryCloudError: SKNetworkFailureError {
+enum SKOfflineDictionaryCloudError: SKNetworkFailureError, Equatable {
     case invalidURL
     /// A non-2xx status, a missing dictionary, or a shard that doesn't parse or has fewer words than the
     /// manifest lists (a cut-off download): a server or network problem, retried and not reported.
     case invalidResponse
+    /// 503 with `Retry-After` (seconds): skarnik.app is building the shards. Retried after that long.
+    case serverBusy(retryAfter: TimeInterval)
 
-    var isNetworkFailure: Bool { self == .invalidResponse }
+    var isNetworkFailure: Bool { self != .invalidURL }
 }
 
 /// Abstracts the cloud reads the download manager needs, so tests can inject a mock instead of
@@ -132,7 +134,8 @@ struct SKOfflineDictionaryCloudSource: SKOfflineDictionaryCloudFetching {
         guard let path = dictionary.skarnikId, let url = URL(string: Self.manifestPath, relativeTo: Self.baseURL) else {
             throw SKOfflineDictionaryCloudError.invalidURL
         }
-        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: try await get(url)),
+        let data = try await get(url)
+        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
               let entry = manifest.dicts.first(where: { $0.dict == path }) else {
             throw SKOfflineDictionaryCloudError.invalidResponse
         }
@@ -141,9 +144,18 @@ struct SKOfflineDictionaryCloudSource: SKOfflineDictionaryCloudFetching {
 
     private func get(_ url: URL) async throws -> Data {
         let (data, response) = try await Self.session.data(from: url)
-        guard let httpResponse = response as? HTTPURLResponse, 200..<300 ~= httpResponse.statusCode else {
-            throw SKOfflineDictionaryCloudError.invalidResponse
-        }
+        guard let httpResponse = response as? HTTPURLResponse else { throw SKOfflineDictionaryCloudError.invalidResponse }
+        guard 200..<300 ~= httpResponse.statusCode else { throw Self.error(for: httpResponse) }
         return data
+    }
+
+    /// `.serverBusy` for a 503 with a numeric `Retry-After`, else `.invalidResponse`.
+    static func error(for response: HTTPURLResponse) -> SKOfflineDictionaryCloudError {
+        if response.statusCode == 503,
+           let value = response.value(forHTTPHeaderField: "Retry-After"),
+           let seconds = TimeInterval(value.trimmingCharacters(in: .whitespaces)), seconds >= 0 {
+            return .serverBusy(retryAfter: seconds)
+        }
+        return .invalidResponse
     }
 }
