@@ -55,7 +55,7 @@ Until the two secrets exist, the workflow still builds and packages, and skips t
 
 ## iOS versions
 
-The test runner is built with the latest Xcode (26.x). On BrowserStack's iOS 16 and 17 devices it crashes
+The test runner is built with Xcode 27 (it was Xcode 26 when this was found; not re-checked on iOS 16/17). On BrowserStack's iOS 16 and 17 devices it crashes
 before any test starts: `Symbol not found: _OBJC_CLASS_$_XCTCommandLineToolHelper` (iOS 17) and
 `Library not loaded: @rpath/lib_TestingInterop.dylib` (iOS 16). That is the Xcode 26 test runtime missing
 on those systems, not an app bug. The default device list is therefore iOS 18+ only. Covering iOS 17
