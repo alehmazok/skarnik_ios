@@ -132,7 +132,18 @@ class SkarnikUITestCase: XCTestCase {
     func openTab(_ tab: Tab) {
         // BEGINSWITH: a tab badge, if any, extends the label.
         let button = app.tabBars.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", tab.rawValue)).firstMatch
-        waitFor(button, "Missing tab «\(tab.rawValue)»").tap()
+        tapEvenIfNotHittable(waitFor(button, "Missing tab «\(tab.rawValue)»"))
+    }
+
+    /// iOS 27 with the search tab active reports the Close button and the other tab buttons as not
+    /// hittable («Computed hit point {-1, -1}»), and `tap()` then does nothing. A coordinate tap at the
+    /// element's centre still reaches it.
+    func tapEvenIfNotHittable(_ element: XCUIElement) {
+        if element.isHittable {
+            element.tap()
+        } else {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
     }
 
     // MARK: - Settings
@@ -244,6 +255,12 @@ class SkarnikUITestCase: XCTestCase {
         cancelSearch()
         if hasSeparateSearchTab {
             openTab(.history)
+            let history = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier IN %@", ["history.row", "history.empty"])).firstMatch
+            if !history.waitForExistence(timeout: 5) {
+                // Diagnostics for CI: which screen is showing instead of Гісторыя.
+                print("HISTORY-TAB hierarchy:\n\(app.debugDescription)")
+            }
         }
     }
 
@@ -258,10 +275,10 @@ class SkarnikUITestCase: XCTestCase {
         let labels = Self.cancelLabels
         let cancel = app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
         if cancel.waitForExistence(timeout: 3) {
-            cancel.tap()
+            tapEvenIfNotHittable(cancel)
         } else {
             let anywhere = app.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
-            waitFor(anywhere, timeout: 2, "No Cancel button for search").tap()
+            tapEvenIfNotHittable(waitFor(anywhere, timeout: 2, "No Cancel button for search"))
         }
     }
 
