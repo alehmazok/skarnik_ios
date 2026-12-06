@@ -252,6 +252,16 @@ class SkarnikUITestCase: XCTestCase {
             openTab(.history)
             return
         }
+        if hasSeparateSearchTab {
+            // iOS 27: back from a word, the field keeps the keyboard, the tab bar sits under it and a tap
+            // on Close does not leave search. Hide the keyboard first, as a user would, with a drag on
+            // the results (the same gesture testDraggingResultsHidesKeyboard checks).
+            let result = element("search.result")
+            if app.keyboards.firstMatch.exists, result.exists {
+                result.swipeUp()
+                _ = waitUntilGone(app.keyboards.firstMatch, timeout: 5)
+            }
+        }
         cancelSearch()
         if hasSeparateSearchTab {
             openTab(.history)
