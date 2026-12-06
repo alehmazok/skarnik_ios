@@ -10,9 +10,9 @@ final class SKDictionaryLinkTests: XCTestCase {
         XCTAssertEqual(SKDictionaryLinkPlacement(configValue: "footer"), .footer)
         XCTAssertEqual(SKDictionaryLinkPlacement(configValue: "none"), .hidden)
         XCTAssertEqual(SKDictionaryLinkPlacement(configValue: " Footer\n"), .footer)
-        // Empty (no experiment) or unknown values fall back to the header.
-        XCTAssertEqual(SKDictionaryLinkPlacement(configValue: ""), .header)
-        XCTAssertEqual(SKDictionaryLinkPlacement(configValue: "bottom"), .header)
+        // Empty (no experiment) or unknown values fall back to the footer, the A/B test's winner.
+        XCTAssertEqual(SKDictionaryLinkPlacement(configValue: ""), .footer)
+        XCTAssertEqual(SKDictionaryLinkPlacement(configValue: "bottom"), .footer)
     }
 
     func testBelRusLinksToTsbmAndBack() {
