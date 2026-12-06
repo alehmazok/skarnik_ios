@@ -35,7 +35,7 @@ jobs:
   deploy:
     name: Archive and upload
     # Same image and Xcode as the CI test job, so the archive uses the toolchain the tests ran on.
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -43,7 +43,7 @@ jobs:
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: "27.2"
 
       - name: Check secrets
         env:

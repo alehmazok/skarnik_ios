@@ -1,6 +1,9 @@
 # CI and TestFlight
 
-All CI, including TestFlight uploads, runs on GitHub Actions (`macos-26` runners, latest stable Xcode).
+All CI, including TestFlight uploads, runs on GitHub Actions on the `xcode-27` runner image (macOS 27) with Xcode 27.2 pinned in every workflow.
+App Store Connect requires the iOS 27 SDK for uploads from April 2027 (ITMS-90725), so do not go back to `macos-26`,
+which only has Xcode 26. To move to a newer Xcode, change `runs-on` and `xcode-version` in all three workflows together,
+checking the version against the runner image's readme in `actions/runner-images`.
 Workflows live in `.github/workflows/`:
 
 - **CI** (`ci.yml`) runs the unit tests and the offline-safe `SkarnikUITests` on the newest iOS Simulator for every pull request and every push to `main`, all in one job (check name `Tests`): unit tests, then the iPhone UI tests (`ci/run-ui-tests.sh`), then on pushes to `main` and manual runs the iPad UI tests (split view). The UI tests run even when the unit tests failed, so one run shows every failure. A failed UI test case is retried up to twice (`-retry-tests-on-failure -test-iterations 3`); a test that fails 3 times still fails the job.
