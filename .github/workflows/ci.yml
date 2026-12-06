@@ -41,18 +41,26 @@ jobs:
       - name: Pick simulators
         id: sim
         run: |
-          # Newest available iOS runtime, first iPhone and first iPad on it. The foldable "iPhone Duo"
-          # (iOS 27.1+) is skipped: the UI tests expect a regular single-screen iPhone.
+          # Newest iOS runtime version, first iPhone and first iPad on it. Devices of every runtime with that
+          # version count (Xcode 27 lists more than one runtime per version, some ids with a suffix after the
+          # numbers). The foldable "iPhone Duo" (iOS 27.1+) is skipped: the UI tests expect a regular iPhone.
+          xcrun simctl list runtimes
           pick() {
             xcrun simctl list devices available -j | jq -r --arg device "$1" '
-              .devices | to_entries
-              | map(select(.key | test("iOS")))
-              | sort_by(.key | capture("iOS-(?<v>[0-9-]+)").v | split("-") | map(tonumber))
-              | last | .value | map(select((.name | startswith($device)) and (.name | contains("Duo") | not))) | first | .udid'
+              [ .devices | to_entries[]
+                | select(.key | test("iOS-[0-9]"))
+                | (.key | capture("iOS-(?<v>[0-9]+(-[0-9]+)*)").v | split("-") | map(tonumber)) as $v
+                | .value[]
+                | select((.name | startswith($device)) and (.name | contains("Duo") | not))
+                | {v: $v, udid} ]
+              | (map(.v) | max) as $max | map(select(.v == $max)) | first | .udid'
           }
           iphone=$(pick iPhone)
           ipad=$(pick iPad)
           echo "Using iPhone simulator $iphone, iPad simulator $ipad"
+          if [[ -z "$iphone" || "$iphone" == null || -z "$ipad" || "$ipad" == null ]]; then
+            echo "::error::No iPhone or iPad simulator found"; exit 1
+          fi
           echo "iphone=$iphone" >> "$GITHUB_OUTPUT"
           echo "ipad=$ipad" >> "$GITHUB_OUTPUT"
 
